@@ -19,7 +19,7 @@ PolyMesh é uma plataforma de criação 3D nativa para inteligência artificial.
 
 - TypeScript e Vite para a aplicação web.
 - Three.js para a prévia inicial do visualizador 3D.
-- PostgreSQL como banco de dados planejado; a conexão ainda não está implementada.
+- Supabase (via Lovable Cloud) como backend: banco de dados, autenticação e armazenamento.
 
 ## Estrutura do projeto
 
@@ -32,7 +32,7 @@ PolyMesh é uma plataforma de criação 3D nativa para inteligência artificial.
 ├── mcp/                    # Área reservada para integração MCP
 ├── src/
 │   ├── config/
-│   │   └── database.ts     # Configuração preparada para PostgreSQL
+│   │   └── supabase.ts     # Cliente Supabase conectado ao Lovable Cloud
 │   ├── main.ts             # Páginas e interações da aplicação
 │   └── styles.css          # Identidade visual responsiva
 ├── .env.example            # Nomes das variáveis para configuração futura
@@ -62,9 +62,15 @@ npm run build
 npm run preview
 ```
 
-## Configuração futura do banco de dados
+## Backend (Supabase / Lovable Cloud)
 
-O projeto está preparado para receber configurações de PostgreSQL por variáveis de ambiente. Consulte `.env.example` para os nomes disponíveis. Quando necessário, crie um arquivo `.env` local e informe seus próprios valores. **Não há conexão com banco implementada ou iniciada nesta versão**, e nenhuma credencial deve ser adicionada ao repositório.
+O PolyMesh usa Supabase, hospedado pelo Lovable Cloud. Copie `.env.example` para `.env` (`cp .env.example .env`); ele contém apenas a URL e a chave publicável, que são públicas. Use o cliente em `src/config/supabase.ts`:
+
+```ts
+import { supabase } from "./config/supabase";
+```
+
+Nunca adicione chaves secretas (service role) ao repositório.
 
 ## Situação atual
 
