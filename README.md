@@ -13,12 +13,21 @@ PolyMesh é uma plataforma de criação 3D nativa para inteligência artificial.
 - Criação e edição de modelos tridimensionais por agentes de IA.
 - Gerenciamento de objetos, cenas e projetos.
 - Integrações com agentes por MCP e Skills.
-- Visualização interativa das cenas 3D.
+- Persistência compartilhada e sincronização entre dispositivos.
+
+## Funcionalidades disponíveis nesta versão
+
+- Landing page responsiva e dashboard de projetos.
+- Criação de projetos com nome, descrição e geometria inicial.
+- Busca por nome, descrição ou tipo de objeto.
+- Armazenamento local no navegador (localStorage); os dados ainda não são sincronizados com o Supabase.
+- Visualizador Three.js carregado sob demanda, com órbita pelo mouse, zoom, grade, wireframe, rotação e redefinição da câmera.
+- Geometrias experimentais: icosaedro, cubo, esfera e torus.
 
 ## Tecnologias
 
 - TypeScript e Vite para a aplicação web.
-- Three.js para a prévia inicial do visualizador 3D.
+- Three.js para o visualizador 3D, carregado somente quando a página do visualizador é aberta.
 - Supabase (via Lovable Cloud) como backend: banco de dados, autenticação e armazenamento.
 
 ## Estrutura do projeto
@@ -32,7 +41,7 @@ PolyMesh é uma plataforma de criação 3D nativa para inteligência artificial.
 ├── mcp/                    # Área reservada para integração MCP
 ├── src/
 │   ├── config/
-│   │   └── supabase.ts     # Cliente Supabase conectado ao Lovable Cloud
+│   │   └── supabase.ts     # Cliente Supabase (não usado ainda para persistir projetos)
 │   ├── main.ts             # Páginas e interações da aplicação
 │   └── styles.css          # Identidade visual responsiva
 ├── .env.example            # Nomes das variáveis para configuração futura
@@ -64,14 +73,14 @@ npm run preview
 
 ## Backend (Supabase / Lovable Cloud)
 
-O PolyMesh usa Supabase, hospedado pelo Lovable Cloud. Copie `.env.example` para `.env` (`cp .env.example .env`); ele contém apenas a URL e a chave publicável, que são públicas. Use o cliente em `src/config/supabase.ts`:
+O projeto inclui um cliente Supabase para o Lovable Cloud. Copie `.env.example` para `.env` (`cp .env.example .env`) para habilitar o cliente; a URL e a chave publicável são valores destinados ao navegador. O cliente está preparado em `src/config/supabase.ts`, mas os projetos criados nesta versão permanecem no localStorage e não são enviados ao Supabase.
 
 ```ts
 import { supabase } from "./config/supabase";
 ```
 
-Nunca adicione chaves secretas (service role) ao repositório.
+Nunca adicione chaves secretas (service role) ou credenciais de banco ao frontend ou ao repositório. Edge Functions ainda não são necessárias: não há operações de servidor ou dados compartilhados implementados. Quando forem adicionadas operações protegidas, implemente-as em funções Supabase e valide a autorização no servidor.
 
 ## Situação atual
 
-A aplicação contém uma landing page em português, um dashboard com estado inicial vazio e criação demonstrativa de projeto em memória, e uma página de visualização com uma cena geométrica de demonstração em Three.js. O projeto criado no dashboard não é persistido. Integrações MCP/Skills, autenticação, persistência de dados, edição de modelos e o motor 3D completo ainda não estão implementados.
+A aplicação oferece landing page, dashboard com busca e criação de projetos persistidos somente no navegador e visualizador interativo com geometrias experimentais. O cliente Supabase está configurado, mas autenticação e persistência remota dos projetos ainda não foram ligadas. Integrações MCP/Skills, edição de modelos, colaboração e motor 3D completo continuam em desenvolvimento.

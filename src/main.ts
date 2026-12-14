@@ -1,16 +1,35 @@
-import * as THREE from "three";
 import "./styles.css";
 
 type Page = "home" | "dashboard" | "viewer";
-type Project = { name: string; updated: string };
+type Primitive = "icosahedron" | "box" | "sphere" | "torus";
+type Project = {
+  id: string;
+  name: string;
+  description: string;
+  primitive: Primitive;
+  createdAt: string;
+};
+type ViewerActions = {
+  resetView: () => void;
+  toggleGrid: () => boolean;
+  toggleWireframe: () => boolean;
+  toggleRotation: () => boolean;
+};
+
+const PROJECTS_STORAGE_KEY = "polymesh.projects.v1";
 
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) throw new Error("Application root element was not found.");
 const appRoot = app;
 
 let page: Page = "home";
-let projects: Project[] = [];
+let projects = loadProjects();
+let projectQuery = "";
+let isCreateModalOpen = false;
+let activeProjectId: string | undefined;
+let modalReturnFocus: HTMLElement | undefined;
 let disposeScene: (() => void) | undefined;
+let viewerActions: ViewerActions | undefined;
 
 const brand = `
   <span class="brand-mark" aria-hidden="true">
@@ -33,10 +52,75 @@ const icons = {
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   back: '<path d="m15 18-6-6 6-6"/><path d="M9 12h12"/>',
   expand: '<path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3"/>',
+  search: '<circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/>',
+  close: '<path d="m18 6-12 12M6 6l12 12"/>',
+  reset: '<path d="M3 12a9 9 0 1 0 2.64-6.36L3 8"/><path d="M3 3v5h5"/>',
+  wireframe: '<path d="m12 3 9 5v8l-9 5-9-5V8l9-5Z"/><path d="m3.3 8.2 8.7 5 8.7-5M12 13.2V21m0-18v10"/>',
 };
 
 function icon(name: keyof typeof icons, className = ""): string {
   return `<svg class="icon ${className}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
+}
+
+function isPrimitive(value: unknown): value is Primitive {
+  return value === "icosahedron" || value === "box" || value === "sphere" || value === "torus";
+}
+
+function isProject(value: unknown): value is Project {
+  if (!value || typeof value !== "object") return false;
+  const project = value as Record<string, unknown>;
+  return typeof project.id === "string"
+    && typeof project.name === "string"
+    && typeof project.description === "string"
+    && isPrimitive(project.primitive)
+    && typeof project.createdAt === "string";
+}
+
+function loadProjects(): Project[] {
+  try {
+    const stored = localStorage.getItem(PROJECTS_STORAGE_KEY);
+    if (!stored) return [];
+
+    const value: unknown = JSON.parse(stored);
+    if (!Array.isArray(value) || !value.every(isProject)) {
+      throw new Error("Saved project data has an unexpected format.");
+    }
+
+    return value;
+  } catch (error) {
+    console.error("Could not load saved PolyMesh projects.", error);
+    return [];
+  }
+}
+
+function persistProjects(nextProjects: Project[]): void {
+  localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify(nextProjects));
+  projects = nextProjects;
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[character] ?? character);
+}
+
+function primitiveName(primitive: Primitive): string {
+  return {
+    icosahedron: "Icosaedro",
+    box: "Cubo",
+    sphere: "Esfera",
+    torus: "Torus",
+  }[primitive];
+}
+
+function formattedDate(date: string): string {
+  const timestamp = new Date(date);
+  if (Number.isNaN(timestamp.getTime())) return "data desconhecida";
+  return new Intl.DateTimeFormat("pt-BR", { dateStyle: "medium" }).format(timestamp);
 }
 
 function header(): string {
@@ -157,18 +241,44 @@ function projectList(): string {
     return `<div class="empty-state">
       <div class="empty-art"><span class="empty-orbit empty-orbit-one"></span><span class="empty-orbit empty-orbit-two"></span><span class="empty-shape">${icon("cube")}</span><span class="empty-star star-one">✳</span><span class="empty-star star-two">✳</span></div>
       <h3>Seu próximo projeto começa aqui.</h3>
-      <p>Crie um espaço para suas ideias 3D. Seus projetos aparecerão aqui conforme você constrói.</p>
+      <p>Crie um projeto local para organizar suas ideias e experimentar a visualização 3D.</p>
       <button class="button button-primary" data-action="create-project">${icon("plus")} Criar primeiro projeto</button>
     </div>`;
   }
 
-  return `<div class="project-grid">${projects.map((project, index) => `
+  const query = projectQuery.trim().toLocaleLowerCase("pt-BR");
+  const visibleProjects = projects.filter((project) =>
+    `${project.name} ${project.description} ${primitiveName(project.primitive)}`.toLocaleLowerCase("pt-BR").includes(query),
+  );
+  if (!visibleProjects.length) {
+    return `<div class="search-empty"><span>${icon("search")}</span><strong>Nenhum projeto encontrado</strong><p>Tente outro termo ou limpe a busca.</p><button class="text-button" data-action="clear-search">Limpar busca</button></div>`;
+  }
+
+  return `<div class="project-grid">${visibleProjects.map((project, index) => `
     <article class="project-card">
-      <button class="project-preview" data-page="viewer" aria-label="Abrir ${project.name}">
-        <span class="project-preview-art">${icon("cube")}</span><span class="project-preview-open">${icon("arrow")}</span>
+      <button class="project-preview" data-action="open-project" data-project-id="${escapeHtml(project.id)}" aria-label="Abrir ${escapeHtml(project.name)}">
+        <span class="project-preview-art">${icon(project.primitive === "box" ? "cube" : project.primitive === "sphere" ? "spark" : "wireframe")}</span><span class="project-preview-open">${icon("arrow")}</span>
       </button>
-      <div class="project-card-info"><div><h3>${project.name}</h3><p>Projeto 3D · ${project.updated}</p></div><span class="project-number">${String(index + 1).padStart(2, "0")}</span></div>
+      <div class="project-card-info"><div><h3>${escapeHtml(project.name)}</h3><p>${primitiveName(project.primitive)} · ${formattedDate(project.createdAt)}</p></div><span class="project-number">${String(index + 1).padStart(2, "0")}</span></div>
     </article>`).join("")}</div>`;
+}
+
+function createProjectModal(): string {
+  if (!isCreateModalOpen) return "";
+  return `
+    <div class="modal-backdrop" data-action="close-modal">
+      <section class="project-modal" role="dialog" aria-modal="true" aria-labelledby="create-project-title">
+        <div class="modal-heading"><div><div class="eyebrow">NOVO WORKSPACE 3D</div><h2 id="create-project-title">Criar projeto</h2></div><button class="icon-button" type="button" aria-label="Fechar" data-action="close-modal">${icon("close")}</button></div>
+        <p class="modal-description">Configure um espaço de trabalho inicial. Os dados ficam salvos somente neste navegador.</p>
+        <form id="create-project-form">
+          <label class="form-field">Nome do projeto<input name="projectName" type="text" maxlength="70" placeholder="Ex.: Cidade flutuante" required autocomplete="off" /></label>
+          <label class="form-field">Descrição <span class="form-optional">OPCIONAL</span><textarea name="projectDescription" maxlength="240" rows="3" placeholder="O que você quer construir?"></textarea></label>
+          <label class="form-field">Objeto inicial<select name="primitive"><option value="icosahedron">Icosaedro — malha de demonstração</option><option value="box">Cubo</option><option value="sphere">Esfera</option><option value="torus">Torus</option></select></label>
+          <p class="form-error" id="project-form-error" role="alert" hidden></p>
+          <div class="modal-footer"><span>Você pode alterar o objeto depois.</span><button class="button button-primary" type="submit">${icon("plus")} Criar projeto</button></div>
+        </form>
+      </section>
+    </div>`;
 }
 
 function dashboardPage(): string {
@@ -184,38 +294,50 @@ function dashboardPage(): string {
             <article class="stat-card"><div class="stat-label">${icon("cube")} MODELOS 3D</div><strong>—</strong><span>Disponível em breve</span></article>
             <article class="stat-card"><div class="stat-label">${icon("spark")} AGENTES CONECTADOS</div><strong>—</strong><span>Integrações em desenvolvimento</span></article>
           </section>
-          <section class="projects-section"><div class="projects-heading"><div><h2>Projetos recentes</h2><p>Seus espaços de criação, em um só lugar.</p></div>${projects.length ? `<button class="text-button" data-page="viewer">Abrir visualizador ${icon("arrow")}</button>` : ""}</div>${projectList()}</section>
+          <section class="projects-section"><div class="projects-heading"><div><h2>Projetos recentes</h2><p>Seus espaços de criação, em um só lugar.</p></div>${projects.length ? `<label class="project-search">${icon("search")}<input id="project-search" type="search" value="${escapeHtml(projectQuery)}" placeholder="Buscar projetos" aria-label="Buscar projetos" /></label>` : ""}</div><div id="project-list">${projectList()}</div></section>
           <section class="dashboard-tip"><div class="tip-icon">${icon("nodes")}</div><div><strong>Feito para trabalhar com inteligência artificial.</strong><p>MCP e Skills vão conectar agentes de IA às ferramentas de criação 3D do PolyMesh.</p></div><span class="tip-status">EM DESENVOLVIMENTO</span></section>
         </div>
       </main>
+      ${createProjectModal()}
     </div>`;
 }
 
 function viewerPage(): string {
+  const activeProject = projects.find((project) => project.id === activeProjectId);
   return `
     <div class="app-shell">
       ${sidebar("viewer")}
       <main class="workspace-main viewer-main">
         <header class="workspace-header"><div class="breadcrumb"><button class="breadcrumb-back" data-page="dashboard">${icon("back")} Workspace</button><span>/</span><strong>Visualizador 3D</strong></div><div class="header-right"><span class="viewer-unsaved"><span class="status-dot"></span> PRÉVIA INTERATIVA</span><button class="icon-button" aria-label="Alternar visualização ampliada" data-action="fullscreen">${icon("expand")}</button></div></header>
         <div class="viewer-content">
-          <div class="viewer-title-row"><div><div class="eyebrow">VISUALIZADOR DE CENA</div><h1>Espaço de visualização</h1><p>Uma prévia inicial do ambiente 3D do PolyMesh.</p></div><span class="viewer-version">SCENE_001</span></div>
+          <div class="viewer-title-row"><div><div class="eyebrow">VISUALIZADOR DE CENA</div><h1>${activeProject ? escapeHtml(activeProject.name) : "Cena de demonstração"}</h1><p>${activeProject?.description ? escapeHtml(activeProject.description) : "Explore a cena com o mouse ou os controles de navegação."}</p></div><span class="viewer-version">SCENE_${activeProject ? escapeHtml(activeProject.id.slice(0, 4).toUpperCase()) : "DEMO"}</span></div>
           <section class="viewport" aria-label="Visualizador tridimensional">
             <div id="three-canvas" class="three-canvas"></div>
             <div class="viewport-top"><span class="viewport-tag">${icon("cube")} CENA 3D</span><span class="viewport-coordinates">PERSPECTIVA ISOMÉTRICA</span></div>
             <div class="viewport-bottom"><span><i class="axis-x"></i> X</span><span><i class="axis-y"></i> Y</span><span><i class="axis-z"></i> Z</span><span class="viewport-hint">PRÉVIA INTERATIVA · OBJETO DE DEMONSTRAÇÃO</span></div>
           </section>
-          <div class="viewer-info-grid"><article class="viewer-info-card"><span class="viewer-info-label">CENA ATUAL</span><strong>${projects[0]?.name ?? "Cena de demonstração"}</strong><span>Visualização experimental</span></article><article class="viewer-info-card"><span class="viewer-info-label">MALHA</span><strong>Objeto geométrico</strong><span>Geometria de demonstração</span></article><article class="viewer-info-card"><span class="viewer-info-label">STATUS</span><strong class="status-ready"><span class="status-dot"></span> Prévia ativa</strong><span>Motor 3D em desenvolvimento</span></article></div>
-          <p class="viewer-disclaimer">Este visualizador apresenta uma cena geométrica de demonstração. Edição e gerenciamento de modelos ainda não estão disponíveis.</p>
+          <div class="viewer-toolbar" aria-label="Controles da visualização">
+            <div class="viewer-tools"><button class="viewer-tool" data-action="view-reset" title="Redefinir câmera" disabled>${icon("reset")} <span>Redefinir</span></button><button class="viewer-tool is-active" data-action="view-grid" aria-pressed="true" title="Mostrar ou ocultar grade" disabled>${icon("grid")} <span>Grade</span></button><button class="viewer-tool is-active" data-action="view-wireframe" aria-pressed="true" title="Mostrar ou ocultar wireframe" disabled>${icon("wireframe")} <span>Wireframe</span></button></div>
+            <button class="viewer-tool viewer-rotate is-active" data-action="view-rotation" aria-pressed="true" title="Pausar rotação automática" disabled>${icon("spark")} <span>Rotação automática</span></button>
+          </div>
+          <div class="viewer-info-grid"><article class="viewer-info-card"><span class="viewer-info-label">CENA ATUAL</span><strong>${activeProject ? escapeHtml(activeProject.name) : "Cena de demonstração"}</strong><span>${activeProject ? "Projeto salvo neste navegador" : "Visualização experimental"}</span></article><article class="viewer-info-card"><span class="viewer-info-label">OBJETO INICIAL</span><strong>${primitiveName(activeProject?.primitive ?? "icosahedron")}</strong><span>Geometria de demonstração</span></article><article class="viewer-info-card"><span class="viewer-info-label">STATUS</span><strong class="status-ready"><span class="status-dot"></span> Prévia ativa</strong><span>Motor 3D em desenvolvimento</span></article></div>
+          <p class="viewer-disclaimer">Projetos são armazenados localmente neste navegador. O visualizador apresenta uma prévia geométrica; edição e sincronização ainda não estão disponíveis.</p>
         </div>
       </main>
     </div>`;
 }
 
-function mountScene(): void {
+async function mountScene(primitive: Primitive): Promise<void> {
   const host = document.querySelector<HTMLDivElement>("#three-canvas");
   if (!host) return;
 
-  let renderer: THREE.WebGLRenderer;
+  const [THREE, { OrbitControls }] = await Promise.all([
+    import("three"),
+    import("three/addons/controls/OrbitControls.js"),
+  ]);
+  if (!host.isConnected || page !== "viewer") return;
+
+  let renderer: InstanceType<typeof THREE.WebGLRenderer>;
   try {
     renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   } catch (error) {
@@ -234,8 +356,14 @@ function mountScene(): void {
   camera.position.set(5.2, 4.2, 7.2);
   camera.lookAt(0, 0, 0);
 
+  const geometry = {
+    icosahedron: () => new THREE.IcosahedronGeometry(1.65, 1),
+    box: () => new THREE.BoxGeometry(2.4, 2.4, 2.4, 3, 3, 3),
+    sphere: () => new THREE.SphereGeometry(1.55, 32, 24),
+    torus: () => new THREE.TorusKnotGeometry(1.05, 0.38, 120, 16),
+  }[primitive]();
   const mesh = new THREE.Mesh(
-    new THREE.IcosahedronGeometry(1.65, 1),
+    geometry,
     new THREE.MeshStandardMaterial({ color: 0x174c64, metalness: 0.38, roughness: 0.36, flatShading: true }),
   );
   const wireframe = new THREE.Mesh(
@@ -248,6 +376,16 @@ function mountScene(): void {
   const grid = new THREE.GridHelper(12, 24, 0x205065, 0x1a303e);
   grid.position.y = -1.85;
   scene.add(grid);
+
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.07;
+  controls.minDistance = 3.5;
+  controls.maxDistance = 16;
+  controls.maxPolarAngle = Math.PI * 0.48;
+  controls.target.set(0, 0, 0);
+  controls.update();
+
   scene.add(new THREE.AmbientLight(0x9ac4d6, 1.25));
   const keyLight = new THREE.DirectionalLight(0x7ce5ff, 3.2);
   keyLight.position.set(3, 5, 4);
@@ -259,6 +397,7 @@ function mountScene(): void {
   const resizeObserver = new ResizeObserver(() => {
     const width = host.clientWidth;
     const height = host.clientHeight;
+    if (!width || !height) return;
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
     renderer.setSize(width, height);
@@ -267,11 +406,43 @@ function mountScene(): void {
 
   const clock = new THREE.Clock();
   let frame = 0;
+  let isGridVisible = true;
+  let isWireframeVisible = true;
+  let isRotationEnabled = true;
+  const defaultCameraPosition = new THREE.Vector3(5.2, 4.2, 7.2);
+  viewerActions = {
+    resetView: () => {
+      camera.position.copy(defaultCameraPosition);
+      controls.target.set(0, 0, 0);
+      mesh.rotation.set(0, 0, 0);
+      controls.update();
+    },
+    toggleGrid: () => {
+      isGridVisible = !isGridVisible;
+      grid.visible = isGridVisible;
+      return isGridVisible;
+    },
+    toggleWireframe: () => {
+      isWireframeVisible = !isWireframeVisible;
+      wireframe.visible = isWireframeVisible;
+      return isWireframeVisible;
+    },
+    toggleRotation: () => {
+      isRotationEnabled = !isRotationEnabled;
+      return isRotationEnabled;
+    },
+  };
+  document.querySelectorAll<HTMLButtonElement>(".viewer-tool[data-action^='view-']").forEach((button) => {
+    button.disabled = false;
+  });
   const animate = () => {
     frame = window.requestAnimationFrame(animate);
     const time = clock.getElapsedTime();
-    mesh.rotation.y = time * 0.14;
-    mesh.rotation.x = Math.sin(time * 0.22) * 0.08;
+    if (isRotationEnabled) {
+      mesh.rotation.y = time * 0.14;
+      mesh.rotation.x = Math.sin(time * 0.22) * 0.08;
+    }
+    controls.update();
     renderer.render(scene, camera);
   };
   animate();
@@ -279,6 +450,8 @@ function mountScene(): void {
   disposeScene = () => {
     window.cancelAnimationFrame(frame);
     resizeObserver.disconnect();
+    controls.dispose();
+    viewerActions = undefined;
     scene.traverse((object) => {
       if (object instanceof THREE.Mesh || object instanceof THREE.GridHelper) {
         object.geometry.dispose();
@@ -296,7 +469,16 @@ function render(): void {
   disposeScene = undefined;
 
   appRoot.innerHTML = page === "home" ? homePage() : page === "dashboard" ? dashboardPage() : viewerPage();
-  if (page === "viewer") mountScene();
+  document.body.classList.toggle("modal-open", page === "dashboard" && isCreateModalOpen);
+  if (page === "viewer") {
+    void mountScene(projects.find((project) => project.id === activeProjectId)?.primitive ?? "icosahedron").catch((error: unknown) => {
+      console.error("Could not load the 3D viewer.", error);
+      const host = document.querySelector<HTMLDivElement>("#three-canvas");
+      if (host) {
+        host.innerHTML = `<div class="webgl-fallback"><div>${icon("cube")}</div><strong>Não foi possível carregar a cena</strong><span>Atualize a página e tente novamente.</span></div>`;
+      }
+    });
+  }
 }
 
 function navigate(nextPage: Page): void {
@@ -305,27 +487,143 @@ function navigate(nextPage: Page): void {
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
+function closeCreateModal(): void {
+  isCreateModalOpen = false;
+  render();
+  modalReturnFocus?.focus();
+  modalReturnFocus = undefined;
+}
+
 appRoot.addEventListener("click", (event) => {
   const target = event.target;
   if (!(target instanceof Element)) return;
 
   const pageButton = target.closest<HTMLElement>("[data-page]");
   if (pageButton) {
-    event.preventDefault();
-    navigate(pageButton.dataset.page as Page);
-    return;
+    const nextPage = pageButton.dataset.page;
+    if (nextPage === "home" || nextPage === "dashboard" || nextPage === "viewer") {
+      event.preventDefault();
+      activeProjectId = undefined;
+      navigate(nextPage);
+      return;
+    }
   }
 
   const actionButton = target.closest<HTMLElement>("[data-action]");
   if (actionButton?.dataset.action === "create-project") {
-    projects.unshift({ name: `Projeto ${String(projects.length + 1).padStart(2, "0")}`, updated: "agora mesmo" });
+    modalReturnFocus = actionButton;
+    isCreateModalOpen = true;
     render();
+    document.querySelector<HTMLInputElement>('[name="projectName"]')?.focus();
+  } else if (actionButton?.dataset.action === "close-modal") {
+    if (!target.closest(".project-modal") || target.closest("button[data-action='close-modal']")) {
+      closeCreateModal();
+    }
+  } else if (actionButton?.dataset.action === "clear-search") {
+    projectQuery = "";
+    const input = document.querySelector<HTMLInputElement>("#project-search");
+    if (input) input.value = "";
+    const list = document.querySelector<HTMLDivElement>("#project-list");
+    if (list) list.innerHTML = projectList();
+  } else if (actionButton?.dataset.action === "open-project") {
+    const projectId = actionButton.dataset.projectId;
+    if (projectId && projects.some((project) => project.id === projectId)) {
+      activeProjectId = projectId;
+      navigate("viewer");
+    }
   } else if (actionButton?.dataset.action === "fullscreen") {
     const viewport = document.querySelector<HTMLElement>(".viewport");
     if (viewport?.requestFullscreen) {
       void viewport.requestFullscreen().catch((error: unknown) => {
         console.error("Could not enter fullscreen mode.", error);
       });
+    }
+  } else if (actionButton?.dataset.action === "view-reset") {
+    viewerActions?.resetView();
+  } else if (actionButton?.dataset.action === "view-grid") {
+    const visible = viewerActions?.toggleGrid();
+    if (visible !== undefined) actionButton.setAttribute("aria-pressed", String(visible));
+    actionButton.classList.toggle("is-active", visible === true);
+  } else if (actionButton?.dataset.action === "view-wireframe") {
+    const visible = viewerActions?.toggleWireframe();
+    if (visible !== undefined) actionButton.setAttribute("aria-pressed", String(visible));
+    actionButton.classList.toggle("is-active", visible === true);
+  } else if (actionButton?.dataset.action === "view-rotation") {
+    const enabled = viewerActions?.toggleRotation();
+    if (enabled !== undefined) actionButton.setAttribute("aria-pressed", String(enabled));
+    actionButton.classList.toggle("is-active", enabled === true);
+    actionButton.title = enabled ? "Pausar rotação automática" : "Retomar rotação automática";
+  }
+});
+
+appRoot.addEventListener("input", (event) => {
+  const target = event.target;
+  if (target instanceof HTMLInputElement && target.id === "project-search") {
+    projectQuery = target.value;
+    const list = document.querySelector<HTMLDivElement>("#project-list");
+    if (list) list.innerHTML = projectList();
+    return;
+  }
+
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) {
+    const errorMessage = document.querySelector<HTMLParagraphElement>("#project-form-error");
+    if (errorMessage) errorMessage.hidden = true;
+  }
+});
+
+appRoot.addEventListener("submit", (event) => {
+  const target = event.target;
+  if (!(target instanceof HTMLFormElement) || target.id !== "create-project-form") return;
+  event.preventDefault();
+
+  const formData = new FormData(target);
+  const name = String(formData.get("projectName") ?? "").trim();
+  const description = String(formData.get("projectDescription") ?? "").trim();
+  const primitive = formData.get("primitive");
+  if (!name || !isPrimitive(primitive)) return;
+
+  const nextProject: Project = {
+    id: crypto.randomUUID(),
+    name,
+    description,
+    primitive,
+    createdAt: new Date().toISOString(),
+  };
+
+  try {
+    persistProjects([nextProject, ...projects]);
+  } catch (error) {
+    console.error("Could not save the new PolyMesh project.", error);
+    const errorMessage = document.querySelector<HTMLParagraphElement>("#project-form-error");
+    if (errorMessage) {
+      errorMessage.textContent = "Não foi possível salvar neste navegador. Verifique o espaço disponível e tente novamente.";
+      errorMessage.hidden = false;
+    }
+    return;
+  }
+
+  projectQuery = "";
+  closeCreateModal();
+});
+
+appRoot.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && isCreateModalOpen) {
+    closeCreateModal();
+    return;
+  }
+
+  if (event.key === "Tab" && isCreateModalOpen) {
+    const focusableElements = document.querySelectorAll<HTMLElement>(
+      ".project-modal button:not([disabled]), .project-modal input:not([disabled]), .project-modal textarea:not([disabled]), .project-modal select:not([disabled])",
+    );
+    const first = focusableElements.item(0);
+    const last = focusableElements.item(focusableElements.length - 1);
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
     }
   }
 });
