@@ -10,7 +10,7 @@ import {
 import { createCloudProject, listCloudProjects, subscribeToCloudProjects } from "./config/projects.js";
 import { supabase } from "./config/supabase.js";
 
-type Page = "home" | "dashboard" | "viewer";
+type Page = "home" | "auth" | "dashboard" | "viewer" | "integrations";
 type Primitive = "icosahedron" | "box" | "sphere" | "torus";
 type Project = {
   id: string;
@@ -35,6 +35,7 @@ if (!app) throw new Error("Application root element was not found.");
 const appRoot = app;
 
 let page: Page = "home";
+if (new URLSearchParams(window.location.search).get("auth") === "callback") page = "auth";
 let projects = loadProjects();
 let projectQuery = "";
 let isCreateModalOpen = false;
@@ -73,6 +74,11 @@ const icons = {
   close: '<path d="m18 6-12 12M6 6l12 12"/>',
   reset: '<path d="M3 12a9 9 0 1 0 2.64-6.36L3 8"/><path d="M3 3v5h5"/>',
   wireframe: '<path d="m12 3 9 5v8l-9 5-9-5V8l9-5Z"/><path d="m3.3 8.2 8.7 5 8.7-5M12 13.2V21m0-18v10"/>',
+  shield: '<path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="m9 12 2 2 4-4"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+  external: '<path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  code: '<path d="m8 17-5-5 5-5m8 10 5-5-5-5m-2-7-4 18"/>',
 };
 
 function icon(name: keyof typeof icons, className = ""): string {
@@ -163,6 +169,12 @@ async function applySession(session: Session | null): Promise<void> {
   stopCloudSubscription = undefined;
   authUser = session?.user ?? null;
   authReady = true;
+  if (authUser && page === "auth") {
+    page = "dashboard";
+    if (new URLSearchParams(window.location.search).has("auth")) {
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  }
 
   if (!authUser) {
     projects = loadProjects();
@@ -254,8 +266,8 @@ function header(): string {
         <a href="#recursos">Recursos</a>
         <a href="#mcp">MCP &amp; Skills</a>
       </nav>
-      <button class="button button-small button-primary" data-page="dashboard">
-        Acessar plataforma ${icon("arrow")}
+      <button class="button button-small button-primary" data-page="auth">
+        Entrar na plataforma ${icon("arrow")}
       </button>
     </header>`;
 }
@@ -271,7 +283,7 @@ function homePage(): string {
             <h1>Ideias em 3D.<br /><span>Criadas por IA.</span></h1>
             <p class="hero-lede">Um espaço de criação tridimensional feito para agentes de inteligência artificial. Do primeiro vértice ao projeto completo, usando linguagem natural.</p>
             <div class="hero-actions">
-              <button class="button button-primary" data-page="dashboard">Explorar plataforma ${icon("arrow")}</button>
+              <button class="button button-primary" data-page="auth">Explorar plataforma ${icon("arrow")}</button>
               <a class="button button-quiet" href="#mcp">${icon("nodes")} Conheça MCP &amp; Skills</a>
             </div>
             <div class="hero-note"><span class="note-line"></span> Uma nova forma de construir em três dimensões.</div>
@@ -335,7 +347,7 @@ function homePage(): string {
           <div class="eyebrow">O ESPAÇO ESTÁ PRONTO</div>
           <h2>Comece a imaginar em 3D.</h2>
           <p>Entre no PolyMesh e explore o início de uma nova plataforma de criação.</p>
-          <button class="button button-primary" data-page="dashboard">Acessar plataforma ${icon("arrow")}</button>
+          <button class="button button-primary" data-page="auth">Acessar plataforma ${icon("arrow")}</button>
         </section>
       </main>
       <footer class="site-footer"><a class="brand" href="#" data-page="home">${brand}</a><span>Uma plataforma 3D nativa para inteligência artificial.</span><span class="footer-status"><span class="status-dot"></span> EM DESENVOLVIMENTO</span><span class="footer-copy">© 2026 PolyMesh</span></footer>
@@ -348,8 +360,9 @@ function sidebar(active: Page): string {
       <a class="brand sidebar-brand" href="#" data-page="home" aria-label="PolyMesh, início">${brand}</a>
       <div class="sidebar-label">WORKSPACE</div>
       <nav class="sidebar-nav" aria-label="Menu do workspace">
-        <button class="${active === "dashboard" ? "active" : ""}" data-page="dashboard">${icon("grid")} Visão geral</button>
-        <button class="${active === "viewer" ? "active" : ""}" data-page="viewer">${icon("cube")} Visualizador 3D</button>
+        <button class="${active === "dashboard" ? "active" : ""}" data-page="dashboard" aria-label="Visão geral" title="Visão geral">${icon("grid")} Visão geral</button>
+        <button class="${active === "viewer" ? "active" : ""}" data-page="viewer" aria-label="Visualizador 3D" title="Visualizador 3D">${icon("cube")} Visualizador 3D</button>
+        <button class="${active === "integrations" ? "active" : ""}" data-page="integrations" aria-label="Integrações" title="Integrações">${icon("nodes")} Integrações</button>
       </nav>
       <div class="sidebar-bottom">
         <div class="workspace-card"><span class="workspace-avatar">${authUser ? escapeHtml((authUser.email?.[0] ?? "P").toUpperCase()) : "P"}</span><span><strong>${authUser ? "Conta PolyMesh" : "Meu workspace"}</strong><small>${authUser ? escapeHtml(authUser.email ?? "Conta conectada") : "Espaço local"}</small></span></div>
@@ -360,14 +373,95 @@ function sidebar(active: Page): string {
 
 function accountPanel(): string {
   if (!supabase) {
-    return `<section class="account-panel"><div><strong>Workspace local</strong><p>Configure o Supabase para salvar projetos na sua conta e sincronizar alterações feitas pelo MCP.</p></div></section>`;
+    return `<section class="account-panel"><div><strong>Workspace local</strong><p>Configure o Supabase para salvar projetos na sua conta e sincronizar alterações feitas pelo MCP.</p></div><button class="button button-quiet button-small" data-page="auth">Configurar acesso ${icon("arrow")}</button></section>`;
   }
 
   if (authUser) {
     return `<section class="account-panel account-connected"><div><strong>Conectado como ${escapeHtml(authUser.email ?? "usuário")}</strong><p>Projetos da conta são protegidos por autenticação e RLS do Supabase.</p></div><button class="button button-quiet button-small" data-action="sign-out">Sair</button></section>${authStatus ? `<p class="auth-status" role="status">${escapeHtml(authStatus)}</p>` : ""}`;
   }
 
-  return `<section class="account-panel"><div><strong>Conecte um workspace seguro</strong><p>Entre por link enviado ao e-mail para sincronizar projetos com o Supabase. Sem login, seus projetos continuam apenas neste navegador.</p></div><form id="sign-in-form"><label class="sr-only" for="sign-in-email">E-mail</label><input id="sign-in-email" name="email" type="email" autocomplete="email" placeholder="voce@exemplo.com" required /><button class="button button-primary button-small" type="submit" ${authReady ? "" : "disabled"}>Enviar link</button></form>${authStatus ? `<p class="auth-status" role="status">${escapeHtml(authStatus)}</p>` : ""}</section>`;
+  return `<section class="account-panel"><div><strong>Conecte um workspace seguro</strong><p>Entre para sincronizar seus projetos e continuar de onde parou.</p></div><button class="button button-primary button-small" data-page="auth">Entrar ou criar conta ${icon("arrow")}</button></section>${authStatus ? `<p class="auth-status" role="status">${escapeHtml(authStatus)}</p>` : ""}`;
+}
+
+function authPage(): string {
+  const isConfigured = Boolean(supabase);
+  return `
+    <main class="auth-page">
+      <section class="auth-visual">
+        <a class="brand" href="#" data-page="home" aria-label="PolyMesh, início">${brand}</a>
+        <div class="auth-visual-content">
+          <div class="eyebrow"><span class="status-dot"></span> SEU WORKSPACE 3D</div>
+          <h1>Um espaço para<br /><span>dar forma às ideias.</span></h1>
+          <p>Entre para organizar seus projetos, explorar cenas 3D e conectar suas ferramentas de IA ao PolyMesh.</p>
+          <div class="auth-preview" aria-hidden="true"><div class="auth-preview-grid"></div><div class="auth-preview-cube">${icon("cube")}</div><span class="auth-preview-tag">WORKSPACE · PRONTO</span></div>
+        </div>
+        <div class="auth-visual-footer"><span>${icon("shield")} Seus projetos, sob seu controle</span><span>POLYMESH · 2026</span></div>
+      </section>
+      <section class="auth-form-side">
+        <div class="auth-mobile-brand"><a class="brand" href="#" data-page="home">${brand}</a></div>
+        <div class="auth-card">
+          <a class="auth-back" href="#" data-page="home">${icon("back")} Voltar ao início</a>
+          <div class="eyebrow">BEM-VINDO AO POLYMESH</div>
+          <h2>${authUser ? "Você já está conectado." : "Entre no seu espaço."}</h2>
+          <p class="auth-intro">${authUser ? `Conectado como ${escapeHtml(authUser.email ?? "usuário")}.` : "Acesse seus projetos com segurança. Você também pode continuar sem uma conta."}</p>
+          ${authUser ? `<button class="button button-primary auth-submit" data-page="dashboard">Abrir meu workspace ${icon("arrow")}</button>` : isConfigured ? `
+            <div class="oauth-buttons">
+              <button class="oauth-button" type="button" data-action="oauth-google"><span class="oauth-provider-mark google-mark">G</span> Continuar com Google</button>
+              <button class="oauth-button" type="button" data-action="oauth-github"><span class="oauth-provider-mark github-mark">GH</span> Continuar com GitHub</button>
+            </div>
+            <div class="auth-divider"><span>ou entre com seu e-mail</span></div>
+            <form id="sign-in-form" class="auth-form">
+              <label for="sign-in-email">E-mail</label>
+              <input id="sign-in-email" name="email" type="email" autocomplete="email" placeholder="voce@exemplo.com" required />
+              <button class="button button-primary auth-submit" type="submit" ${authReady ? "" : "disabled"}>Enviar link de acesso ${icon("arrow")}</button>
+            </form>
+            <p class="auth-legal">${icon("shield")} Enviaremos um link seguro para o seu e-mail. Sem senha.</p>
+          ` : `
+            <div class="auth-config-note"><span class="auth-config-icon">${icon("shield")}</span><div><strong>Login seguro ainda não configurado</strong><p>Configure as variáveis públicas do Supabase para ativar login por e-mail e OAuth.</p></div></div>
+          `}
+          ${authStatus ? `<p class="auth-status auth-feedback" role="status">${escapeHtml(authStatus)}</p>` : ""}
+          ${!authUser ? `<button class="auth-local-link" data-page="dashboard">Continuar no modo local ${icon("arrow")}</button>` : ""}
+          ${isConfigured && !authUser ? `<p class="auth-switch-hint">Ao entrar, seus projetos podem ser sincronizados com segurança.</p>` : ""}
+        </div>
+        <div class="auth-bottom"><span>PolyMesh Workspace</span><button data-page="integrations">Conectar ferramentas de IA ${icon("arrow")}</button></div>
+      </section>
+    </main>`;
+}
+
+function integrationsPage(): string {
+  const mcpConfig = {
+    mcpServers: {
+      polymesh: {
+        command: "npm",
+        args: ["--prefix", "/CAMINHO/ABSOLUTO/PolyMesh", "run", "mcp"],
+      },
+    },
+  };
+  return `
+    <div class="app-shell">
+      ${sidebar("integrations")}
+      <main class="workspace-main">
+        <header class="workspace-header"><div class="breadcrumb">Workspace <span>/</span> <strong>Integrações</strong></div><div class="header-right"><span class="header-env"><span class="status-dot"></span> MCP DISPONÍVEL</span><span class="user-avatar">${authUser ? escapeHtml((authUser.email?.[0] ?? "P").toUpperCase()) : "P"}</span></div></header>
+        <div class="integrations-content">
+          <div class="welcome-row"><div><div class="eyebrow">SEU FLUXO, SUAS FERRAMENTAS</div><h1>Conecte suas IAs</h1><p>Use o servidor MCP do PolyMesh para permitir que agentes criem e editem seus projetos 3D.</p></div></div>
+          <section class="integration-hero">
+            <div class="integration-hero-copy"><span class="integration-kicker">${icon("nodes")} PROTOCOLO MCP</span><h2>Um caminho direto da IA à criação 3D.</h2><p>O PolyMesh expõe 23 ferramentas para que clientes compatíveis com MCP possam criar objetos, editar geometrias e gerenciar projetos. A conexão é configurada no seu aplicativo de IA — suas chaves permanecem com você.</p><a class="button button-primary" href="#mcp-setup">${icon("nodes")} Configurar conexão ${icon("arrow")}</a></div>
+            <div class="integration-hero-art" aria-hidden="true"><div class="integration-orbit integration-orbit-one"></div><div class="integration-orbit integration-orbit-two"></div><div class="integration-orbit-core">${icon("spark")}</div><span class="integration-float integration-float-ai">SUA IA</span><span class="integration-float integration-float-mcp">MCP</span><span class="integration-float integration-float-mesh">3D</span></div>
+          </section>
+          <div class="integration-section-heading"><div><div class="eyebrow">COMPATÍVEL COM CLIENTES MCP</div><h2>Escolha seu assistente</h2></div><span class="integration-count">${icon("nodes")} CONFIGURE NO SEU CLIENTE</span></div>
+          <section class="provider-grid" aria-label="Assistentes compatíveis">
+            <article class="provider-card"><div class="provider-heading"><span class="provider-logo provider-claude">A</span><span class="provider-type">MCP STDIO</span></div><h3>Claude Desktop</h3><p>Configure o PolyMesh como servidor local no Claude Desktop ou em outro cliente compatível.</p><a href="#mcp-setup" class="provider-link">Ver instruções ${icon("arrow")}</a></article>
+            <article class="provider-card"><div class="provider-heading"><span class="provider-logo provider-chatgpt">${icon("spark")}</span><span class="provider-type">MCP STDIO</span></div><h3>ChatGPT</h3><p>Use um cliente ou bridge compatível com MCP stdio. Esta tela não conecta uma conta OpenAI por OAuth.</p><a href="#mcp-setup" class="provider-link">Ver instruções ${icon("arrow")}</a></article>
+            <article class="provider-card"><div class="provider-heading"><span class="provider-logo provider-editor">${icon("code")}</span><span class="provider-type">MCP STDIO</span></div><h3>Cursor e outros</h3><p>Clientes com suporte a servidores MCP stdio podem acessar as ferramentas PolyMesh.</p><a href="#mcp-setup" class="provider-link">Ver instruções ${icon("arrow")}</a></article>
+          </section>
+          <section id="mcp-setup" class="mcp-setup">
+            <div class="mcp-setup-copy"><div class="eyebrow">CONFIGURAÇÃO NO SEU CLIENTE</div><h2>Adicione o servidor MCP</h2><p>Execute o PolyMesh no seu computador e adicione esta configuração ao cliente de IA. Substitua o caminho de exemplo pelo diretório onde o repositório está instalado.</p><ol><li><span>01</span> Instale as dependências do projeto com <code>npm install</code>.</li><li><span>02</span> Substitua <code>/CAMINHO/ABSOLUTO/PolyMesh</code> pelo caminho local do projeto.</li><li><span>03</span> Cole a configuração no arquivo MCP do seu cliente e reinicie-o.</li></ol><p class="mcp-note">${icon("shield")} O PolyMesh não pede nem armazena as chaves de acesso dos seus provedores de IA.</p></div>
+            <div class="mcp-code-card"><div class="mcp-code-header"><span><i></i> polymesh · mcp.json</span><button class="copy-config-button" data-action="copy-mcp" type="button">${icon("copy")} Copiar</button></div><pre><code>${escapeHtml(JSON.stringify(mcpConfig, null, 2))}</code></pre><p>Transporte stdio · 23 ferramentas · execução local</p></div>
+          </section>
+          <p class="integration-security">${icon("shield")} OAuth do Google/GitHub protege sua conta PolyMesh. Conexões com provedores de IA são autorizadas pelo aplicativo de IA que você usa; o PolyMesh não solicita credenciais de terceiros.</p><p id="integration-feedback" class="integration-feedback" role="status"></p>
+        </div>
+      </main>
+    </div>`;
 }
 
 function projectList(): string {
@@ -689,7 +783,15 @@ function render(): void {
   disposeScene?.();
   disposeScene = undefined;
 
-  appRoot.innerHTML = page === "home" ? homePage() : page === "dashboard" ? dashboardPage() : viewerPage();
+  appRoot.innerHTML = page === "home"
+    ? homePage()
+    : page === "auth"
+      ? authPage()
+      : page === "dashboard"
+        ? dashboardPage()
+        : page === "integrations"
+          ? integrationsPage()
+          : viewerPage();
   document.body.classList.toggle("modal-open", page === "dashboard" && isCreateModalOpen);
   if (page === "viewer") {
     void mountScene(projects.find((project) => project.id === activeProjectId)).catch((error: unknown) => {
@@ -722,7 +824,7 @@ appRoot.addEventListener("click", (event) => {
   const pageButton = target.closest<HTMLElement>("[data-page]");
   if (pageButton) {
     const nextPage = pageButton.dataset.page;
-    if (nextPage === "home" || nextPage === "dashboard" || nextPage === "viewer") {
+    if (nextPage === "home" || nextPage === "auth" || nextPage === "dashboard" || nextPage === "viewer" || nextPage === "integrations") {
       event.preventDefault();
       activeProjectId = undefined;
       navigate(nextPage);
@@ -743,6 +845,42 @@ appRoot.addEventListener("click", (event) => {
       console.error("Could not sign out of PolyMesh.", error);
       authStatus = "Não foi possível encerrar a sessão. Tente novamente.";
       render();
+    });
+  } else if ((actionButton?.dataset.action === "oauth-google" || actionButton?.dataset.action === "oauth-github") && supabase) {
+    const provider = actionButton.dataset.action === "oauth-google" ? "google" : "github";
+    actionButton.setAttribute("aria-busy", "true");
+    authStatus = `Conectando com ${provider === "google" ? "Google" : "GitHub"}...`;
+    render();
+    void supabase.auth.signInWithOAuth({
+      provider,
+      options: { redirectTo: `${window.location.origin}/?auth=callback` },
+    }).then(({ error }) => {
+      if (error) throw error;
+    }).catch((error: unknown) => {
+      console.error(`Could not sign in with ${provider}.`, error);
+      authStatus = `Não foi possível entrar com ${provider === "google" ? "Google" : "GitHub"}. Confira se o provedor OAuth está habilitado no Supabase.`;
+      render();
+    });
+  } else if (actionButton?.dataset.action === "copy-mcp") {
+    const config = {
+      mcpServers: {
+        polymesh: {
+          command: "npm",
+          args: ["--prefix", "/CAMINHO/ABSOLUTO/PolyMesh", "run", "mcp"],
+        },
+      },
+    };
+    const feedback = document.querySelector<HTMLElement>("#integration-feedback");
+    if (!navigator.clipboard?.writeText) {
+      if (feedback) feedback.textContent = "A cópia não está disponível neste contexto. Copie a configuração manualmente.";
+      return;
+    }
+    void navigator.clipboard.writeText(JSON.stringify(config, null, 2)).then(() => {
+      if (feedback) feedback.textContent = "Configuração copiada. Substitua o caminho de exemplo antes de usar.";
+      actionButton.innerHTML = `${icon("check")} Copiado`;
+    }).catch((error: unknown) => {
+      console.error("Could not copy the MCP configuration.", error);
+      if (feedback) feedback.textContent = "Não foi possível copiar. Verifique a permissão da área de transferência do navegador.";
     });
   } else if (actionButton?.dataset.action === "close-modal") {
     if (!target.closest(".project-modal") || target.closest("button[data-action='close-modal']")) {
@@ -814,7 +952,7 @@ appRoot.addEventListener("submit", async (event) => {
     try {
       const { error } = await supabase.auth.signInWithOtp({
         email,
-        options: { emailRedirectTo: window.location.origin },
+        options: { emailRedirectTo: `${window.location.origin}/?auth=callback` },
       });
       if (error) throw error;
       authStatus = "Confira seu e-mail para entrar no PolyMesh.";
