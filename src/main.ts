@@ -1,4 +1,14 @@
 import "./styles.css";
+import type { Session, User } from "@supabase/supabase-js";
+import {
+  newSceneObject,
+  primitiveGeometrySchema,
+  type GeometrySpec,
+  type ProjectDocument,
+  type SceneObject,
+} from "../engine/model.js";
+import { createCloudProject, listCloudProjects, subscribeToCloudProjects } from "./config/projects.js";
+import { supabase } from "./config/supabase.js";
 
 type Page = "home" | "dashboard" | "viewer";
 type Primitive = "icosahedron" | "box" | "sphere" | "torus";
@@ -8,6 +18,8 @@ type Project = {
   description: string;
   primitive: Primitive;
   createdAt: string;
+  source?: "cloud";
+  document?: ProjectDocument;
 };
 type ViewerActions = {
   resetView: () => void;
@@ -30,6 +42,11 @@ let activeProjectId: string | undefined;
 let modalReturnFocus: HTMLElement | undefined;
 let disposeScene: (() => void) | undefined;
 let viewerActions: ViewerActions | undefined;
+let authUser: User | null = null;
+let authReady = false;
+let authStatus = "";
+let authGeneration = 0;
+let stopCloudSubscription: (() => void) | undefined;
 
 const brand = `
   <span class="brand-mark" aria-hidden="true">
@@ -96,6 +113,111 @@ function loadProjects(): Project[] {
 function persistProjects(nextProjects: Project[]): void {
   localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify(nextProjects));
   projects = nextProjects;
+}
+
+function projectFromDocument(document: ProjectDocument): Project {
+  const firstObject = Object.values(document.objects)[0];
+  const geometryType = firstObject?.geometry.type;
+  const primitive: Primitive = geometryType === "cube"
+    ? "box"
+    : geometryType === "sphere" || geometryType === "torus" || geometryType === "icosahedron"
+      ? geometryType
+      : "icosahedron";
+
+  return {
+    id: document.id,
+    name: document.name,
+    description: document.description,
+    primitive,
+    createdAt: document.createdAt,
+    source: "cloud",
+    document,
+  };
+}
+
+function mergeCloudProjects(documents: ProjectDocument[]): void {
+  const localProjects = projects.filter((project) => project.source !== "cloud");
+  projects = [...documents.map(projectFromDocument), ...localProjects];
+}
+
+async function refreshCloudProjects(ownerId: string): Promise<void> {
+  try {
+    const documents = await listCloudProjects();
+    if (authUser?.id !== ownerId) return;
+    mergeCloudProjects(documents);
+    authStatus = "";
+    render();
+  } catch (error) {
+    console.error("Could not refresh PolyMesh projects.", error);
+    authStatus = "Não foi possível sincronizar os projetos. Verifique a conexão e tente novamente.";
+    render();
+  }
+}
+
+async function applySession(session: Session | null): Promise<void> {
+  const generation = ++authGeneration;
+  const nextUserId = session?.user.id;
+  const userChanged = authUser?.id !== nextUserId;
+  const localProjects = projects.filter((project) => project.source !== "cloud");
+  stopCloudSubscription?.();
+  stopCloudSubscription = undefined;
+  authUser = session?.user ?? null;
+  authReady = true;
+
+  if (!authUser) {
+    projects = loadProjects();
+    authStatus = "";
+    render();
+    return;
+  }
+
+  if (userChanged) {
+    projects = localProjects;
+    authStatus = "";
+    render();
+  }
+
+  const ownerId = authUser.id;
+  try {
+    const documents = await listCloudProjects();
+    if (generation !== authGeneration || authUser?.id !== ownerId) return;
+    mergeCloudProjects(documents);
+    authStatus = "";
+    stopCloudSubscription = subscribeToCloudProjects(
+      ownerId,
+      () => void refreshCloudProjects(ownerId),
+      (error) => {
+        console.error("PolyMesh project realtime subscription failed.", error);
+        authStatus = "A sincronização em tempo real está indisponível.";
+        render();
+      },
+    );
+  } catch (error) {
+    if (generation !== authGeneration) return;
+    console.error("Could not load the signed-in user's PolyMesh projects.", error);
+    authStatus = "Não foi possível carregar os projetos da conta. Confira a sessão e a conexão.";
+  }
+  render();
+}
+
+function initializeAuth(): void {
+  if (!supabase) {
+    authReady = true;
+    return;
+  }
+
+  supabase.auth.onAuthStateChange((_event, session) => {
+    queueMicrotask(() => void applySession(session));
+  });
+  void supabase.auth.getSession().then(({ data, error }) => {
+    if (error) throw error;
+    return applySession(data.session);
+  }).catch((error: unknown) => {
+    console.error("Could not initialize PolyMesh authentication.", error);
+    authReady = true;
+    authStatus = "Não foi possível verificar a sessão. Recarregue a página para tentar novamente.";
+    render();
+  });
 }
 
 function escapeHtml(value: string): string {
@@ -203,9 +325,9 @@ function homePage(): string {
           <div class="protocol-copy">
             <div class="eyebrow">CONEXÃO ENTRE INTELIGÊNCIAS</div>
             <h2>Uma plataforma que fala a língua dos agentes.</h2>
-            <p>MCP (Model Context Protocol) e Skills são a ponte entre agentes de IA e ferramentas especializadas. O PolyMesh está sendo construído para que esses agentes possam trabalhar com criação 3D de forma estruturada.</p>
+            <p>O servidor MCP do PolyMesh oferece ferramentas estruturadas para projetos, objetos, geometrias e materiais. As Skills no repositório orientam fluxos especializados; o host de IA precisa disponibilizá-las.</p>
             <div class="protocol-points"><div>${icon("nodes")} <span><strong>MCP</strong> — uma interface padronizada para conectar agentes a ferramentas.</span></div><div>${icon("spark")} <span><strong>Skills</strong> — instruções especializadas para ampliar o que um agente pode fazer.</span></div></div>
-            <div class="coming-soon"><span class="status-dot"></span> Integrações em desenvolvimento</div>
+            <div class="coming-soon"><span class="status-dot"></span> MCP disponível · 23 ferramentas</div>
           </div>
         </section>
 
@@ -230,10 +352,22 @@ function sidebar(active: Page): string {
         <button class="${active === "viewer" ? "active" : ""}" data-page="viewer">${icon("cube")} Visualizador 3D</button>
       </nav>
       <div class="sidebar-bottom">
-        <div class="workspace-card"><span class="workspace-avatar">P</span><span><strong>Meu workspace</strong><small>Espaço pessoal</small></span><span class="workspace-menu">···</span></div>
+        <div class="workspace-card"><span class="workspace-avatar">${authUser ? escapeHtml((authUser.email?.[0] ?? "P").toUpperCase()) : "P"}</span><span><strong>${authUser ? "Conta PolyMesh" : "Meu workspace"}</strong><small>${authUser ? escapeHtml(authUser.email ?? "Conta conectada") : "Espaço local"}</small></span></div>
         <div class="sidebar-build"><span class="status-dot"></span> Prévia de desenvolvimento</div>
       </div>
     </aside>`;
+}
+
+function accountPanel(): string {
+  if (!supabase) {
+    return `<section class="account-panel"><div><strong>Workspace local</strong><p>Configure o Supabase para salvar projetos na sua conta e sincronizar alterações feitas pelo MCP.</p></div></section>`;
+  }
+
+  if (authUser) {
+    return `<section class="account-panel account-connected"><div><strong>Conectado como ${escapeHtml(authUser.email ?? "usuário")}</strong><p>Projetos da conta são protegidos por autenticação e RLS do Supabase.</p></div><button class="button button-quiet button-small" data-action="sign-out">Sair</button></section>${authStatus ? `<p class="auth-status" role="status">${escapeHtml(authStatus)}</p>` : ""}`;
+  }
+
+  return `<section class="account-panel"><div><strong>Conecte um workspace seguro</strong><p>Entre por link enviado ao e-mail para sincronizar projetos com o Supabase. Sem login, seus projetos continuam apenas neste navegador.</p></div><form id="sign-in-form"><label class="sr-only" for="sign-in-email">E-mail</label><input id="sign-in-email" name="email" type="email" autocomplete="email" placeholder="voce@exemplo.com" required /><button class="button button-primary button-small" type="submit" ${authReady ? "" : "disabled"}>Enviar link</button></form>${authStatus ? `<p class="auth-status" role="status">${escapeHtml(authStatus)}</p>` : ""}</section>`;
 }
 
 function projectList(): string {
@@ -241,7 +375,7 @@ function projectList(): string {
     return `<div class="empty-state">
       <div class="empty-art"><span class="empty-orbit empty-orbit-one"></span><span class="empty-orbit empty-orbit-two"></span><span class="empty-shape">${icon("cube")}</span><span class="empty-star star-one">✳</span><span class="empty-star star-two">✳</span></div>
       <h3>Seu próximo projeto começa aqui.</h3>
-      <p>Crie um projeto local para organizar suas ideias e experimentar a visualização 3D.</p>
+      <p>Crie um projeto para organizar suas ideias e experimentar a visualização 3D.</p>
       <button class="button button-primary" data-action="create-project">${icon("plus")} Criar primeiro projeto</button>
     </div>`;
   }
@@ -269,7 +403,7 @@ function createProjectModal(): string {
     <div class="modal-backdrop" data-action="close-modal">
       <section class="project-modal" role="dialog" aria-modal="true" aria-labelledby="create-project-title">
         <div class="modal-heading"><div><div class="eyebrow">NOVO WORKSPACE 3D</div><h2 id="create-project-title">Criar projeto</h2></div><button class="icon-button" type="button" aria-label="Fechar" data-action="close-modal">${icon("close")}</button></div>
-        <p class="modal-description">Configure um espaço de trabalho inicial. Os dados ficam salvos somente neste navegador.</p>
+        <p class="modal-description">${authUser ? "O projeto será salvo na sua conta PolyMesh e protegido pelas políticas RLS." : "O projeto será salvo somente neste navegador."}</p>
         <form id="create-project-form">
           <label class="form-field">Nome do projeto<input name="projectName" type="text" maxlength="70" placeholder="Ex.: Cidade flutuante" required autocomplete="off" /></label>
           <label class="form-field">Descrição <span class="form-optional">OPCIONAL</span><textarea name="projectDescription" maxlength="240" rows="3" placeholder="O que você quer construir?"></textarea></label>
@@ -282,20 +416,25 @@ function createProjectModal(): string {
 }
 
 function dashboardPage(): string {
+  const modelCount = projects.reduce(
+    (count, project) => count + (project.document ? Object.keys(project.document.objects).length : 1),
+    0,
+  );
   return `
     <div class="app-shell">
       ${sidebar("dashboard")}
       <main class="workspace-main">
-        <header class="workspace-header"><div class="breadcrumb">Workspace <span>/</span> <strong>Visão geral</strong></div><div class="header-right"><span class="header-env"><span class="status-dot"></span> AMBIENTE DE PRÉVIA</span><span class="user-avatar">P</span></div></header>
+        <header class="workspace-header"><div class="breadcrumb">Workspace <span>/</span> <strong>Visão geral</strong></div><div class="header-right"><span class="header-env"><span class="status-dot"></span> ${authUser ? "SUPABASE RLS ATIVO" : "AMBIENTE LOCAL"}</span><span class="user-avatar">${authUser ? escapeHtml((authUser.email?.[0] ?? "P").toUpperCase()) : "P"}</span></div></header>
         <div class="dashboard-content">
           <div class="welcome-row"><div><div class="eyebrow">SEU ESPAÇO DE CRIAÇÃO</div><h1>Visão geral</h1><p>Um lugar para suas ideias ganharem forma.</p></div><button class="button button-primary" data-action="create-project">${icon("plus")} Novo projeto</button></div>
+          ${accountPanel()}
           <section class="stats-row" aria-label="Resumo do workspace">
             <article class="stat-card"><div class="stat-label">${icon("layers")} PROJETOS</div><strong>${String(projects.length).padStart(2, "0")}</strong><span>${projects.length ? "No seu workspace" : "Prontos para começar"}</span></article>
-            <article class="stat-card"><div class="stat-label">${icon("cube")} MODELOS 3D</div><strong>—</strong><span>Disponível em breve</span></article>
+            <article class="stat-card"><div class="stat-label">${icon("cube")} MODELOS 3D</div><strong>${String(modelCount).padStart(2, "0")}</strong><span>${modelCount ? "Nos seus projetos" : "Prontos para começar"}</span></article>
             <article class="stat-card"><div class="stat-label">${icon("spark")} AGENTES CONECTADOS</div><strong>—</strong><span>Integrações em desenvolvimento</span></article>
           </section>
           <section class="projects-section"><div class="projects-heading"><div><h2>Projetos recentes</h2><p>Seus espaços de criação, em um só lugar.</p></div>${projects.length ? `<label class="project-search">${icon("search")}<input id="project-search" type="search" value="${escapeHtml(projectQuery)}" placeholder="Buscar projetos" aria-label="Buscar projetos" /></label>` : ""}</div><div id="project-list">${projectList()}</div></section>
-          <section class="dashboard-tip"><div class="tip-icon">${icon("nodes")}</div><div><strong>Feito para trabalhar com inteligência artificial.</strong><p>MCP e Skills vão conectar agentes de IA às ferramentas de criação 3D do PolyMesh.</p></div><span class="tip-status">EM DESENVOLVIMENTO</span></section>
+          <section class="dashboard-tip"><div class="tip-icon">${icon("nodes")}</div><div><strong>Feito para trabalhar com inteligência artificial.</strong><p>O servidor MCP expõe ferramentas 3D; os guias Skills orientam fluxos que o host disponibiliza ao agente.</p></div><span class="tip-status">MCP DISPONÍVEL</span></section>
         </div>
       </main>
       ${createProjectModal()}
@@ -304,36 +443,50 @@ function dashboardPage(): string {
 
 function viewerPage(): string {
   const activeProject = projects.find((project) => project.id === activeProjectId);
+  const sceneObjects = activeProject?.document ? Object.keys(activeProject.document.objects).length : 1;
   return `
     <div class="app-shell">
       ${sidebar("viewer")}
       <main class="workspace-main viewer-main">
         <header class="workspace-header"><div class="breadcrumb"><button class="breadcrumb-back" data-page="dashboard">${icon("back")} Workspace</button><span>/</span><strong>Visualizador 3D</strong></div><div class="header-right"><span class="viewer-unsaved"><span class="status-dot"></span> PRÉVIA INTERATIVA</span><button class="icon-button" aria-label="Alternar visualização ampliada" data-action="fullscreen">${icon("expand")}</button></div></header>
         <div class="viewer-content">
-          <div class="viewer-title-row"><div><div class="eyebrow">VISUALIZADOR DE CENA</div><h1>${activeProject ? escapeHtml(activeProject.name) : "Cena de demonstração"}</h1><p>${activeProject?.description ? escapeHtml(activeProject.description) : "Explore a cena com o mouse ou os controles de navegação."}</p></div><span class="viewer-version">SCENE_${activeProject ? escapeHtml(activeProject.id.slice(0, 4).toUpperCase()) : "DEMO"}</span></div>
+          <div class="viewer-title-row"><div><div class="eyebrow">VISUALIZADOR DE CENA</div><h1>${activeProject ? escapeHtml(activeProject.name) : "Cena de demonstração"}</h1><p>${activeProject?.description ? escapeHtml(activeProject.description) : "Explore a cena com o mouse ou os controles de navegação."}</p></div><span class="viewer-version">${sceneObjects} ${sceneObjects === 1 ? "OBJETO" : "OBJETOS"}</span></div>
           <section class="viewport" aria-label="Visualizador tridimensional">
             <div id="three-canvas" class="three-canvas"></div>
             <div class="viewport-top"><span class="viewport-tag">${icon("cube")} CENA 3D</span><span class="viewport-coordinates">PERSPECTIVA ISOMÉTRICA</span></div>
-            <div class="viewport-bottom"><span><i class="axis-x"></i> X</span><span><i class="axis-y"></i> Y</span><span><i class="axis-z"></i> Z</span><span class="viewport-hint">PRÉVIA INTERATIVA · OBJETO DE DEMONSTRAÇÃO</span></div>
+            <div class="viewport-bottom"><span><i class="axis-x"></i> X</span><span><i class="axis-y"></i> Y</span><span><i class="axis-z"></i> Z</span><span id="selected-object" class="viewport-hint">Clique em um objeto para selecioná-lo</span></div>
           </section>
           <div class="viewer-toolbar" aria-label="Controles da visualização">
             <div class="viewer-tools"><button class="viewer-tool" data-action="view-reset" title="Redefinir câmera" disabled>${icon("reset")} <span>Redefinir</span></button><button class="viewer-tool is-active" data-action="view-grid" aria-pressed="true" title="Mostrar ou ocultar grade" disabled>${icon("grid")} <span>Grade</span></button><button class="viewer-tool is-active" data-action="view-wireframe" aria-pressed="true" title="Mostrar ou ocultar wireframe" disabled>${icon("wireframe")} <span>Wireframe</span></button></div>
             <button class="viewer-tool viewer-rotate is-active" data-action="view-rotation" aria-pressed="true" title="Pausar rotação automática" disabled>${icon("spark")} <span>Rotação automática</span></button>
           </div>
-          <div class="viewer-info-grid"><article class="viewer-info-card"><span class="viewer-info-label">CENA ATUAL</span><strong>${activeProject ? escapeHtml(activeProject.name) : "Cena de demonstração"}</strong><span>${activeProject ? "Projeto salvo neste navegador" : "Visualização experimental"}</span></article><article class="viewer-info-card"><span class="viewer-info-label">OBJETO INICIAL</span><strong>${primitiveName(activeProject?.primitive ?? "icosahedron")}</strong><span>Geometria de demonstração</span></article><article class="viewer-info-card"><span class="viewer-info-label">STATUS</span><strong class="status-ready"><span class="status-dot"></span> Prévia ativa</strong><span>Motor 3D em desenvolvimento</span></article></div>
-          <p class="viewer-disclaimer">Projetos são armazenados localmente neste navegador. O visualizador apresenta uma prévia geométrica; edição e sincronização ainda não estão disponíveis.</p>
+          <div class="viewer-info-grid"><article class="viewer-info-card"><span class="viewer-info-label">CENA ATUAL</span><strong>${activeProject ? escapeHtml(activeProject.name) : "Cena de demonstração"}</strong><span>${activeProject?.source === "cloud" ? "Projeto sincronizado com o Supabase" : activeProject ? "Projeto salvo neste navegador" : "Visualização experimental"}</span></article><article class="viewer-info-card"><span class="viewer-info-label">OBJETOS NA CENA</span><strong>${sceneObjects}</strong><span>Geometrias Three.js</span></article><article class="viewer-info-card"><span class="viewer-info-label">STATUS</span><strong class="status-ready"><span class="status-dot"></span> Visualização ativa</strong><span>Selecione objetos com o mouse</span></article></div>
+          <p class="viewer-disclaimer">${activeProject?.source === "cloud" ? "Esta cena reflete os objetos salvos no projeto. Alterações recebidas pelo Realtime do Supabase atualizam a visualização." : "Projetos locais ficam armazenados neste navegador. Entre em uma conta Supabase para compartilhar projetos com chamadas MCP autenticadas."}</p>
         </div>
       </main>
     </div>`;
 }
 
-async function mountScene(primitive: Primitive): Promise<void> {
+function localSceneObject(project?: Project): SceneObject {
+  const primitive = project?.primitive ?? "icosahedron";
+  const geometry: GeometrySpec = primitiveGeometrySchema.parse({
+    type: primitive === "box" ? "cube" : primitive,
+    ...(primitive === "box" ? { width: 2.4, height: 2.4, depth: 2.4 } : {}),
+    ...(primitive === "icosahedron" ? { radius: 1.65, detail: 1 } : {}),
+    ...(primitive === "sphere" ? { radius: 1.55, widthSegments: 32, heightSegments: 24 } : {}),
+    ...(primitive === "torus" ? { radius: 1.05, tube: 0.38, radialSegments: 16, tubularSegments: 48 } : {}),
+  });
+  return newSceneObject(project?.name ?? "Cena de demonstração", geometry);
+}
+
+async function mountScene(project?: Project): Promise<void> {
   const host = document.querySelector<HTMLDivElement>("#three-canvas");
   if (!host) return;
 
-  const [THREE, { OrbitControls }] = await Promise.all([
+  const [THREE, { OrbitControls }, { createGeometry }] = await Promise.all([
     import("three"),
     import("three/addons/controls/OrbitControls.js"),
+    import("../engine/geometry.js"),
   ]);
   if (!host.isConnected || page !== "viewer") return;
 
@@ -356,34 +509,64 @@ async function mountScene(primitive: Primitive): Promise<void> {
   camera.position.set(5.2, 4.2, 7.2);
   camera.lookAt(0, 0, 0);
 
-  const geometry = {
-    icosahedron: () => new THREE.IcosahedronGeometry(1.65, 1),
-    box: () => new THREE.BoxGeometry(2.4, 2.4, 2.4, 3, 3, 3),
-    sphere: () => new THREE.SphereGeometry(1.55, 32, 24),
-    torus: () => new THREE.TorusKnotGeometry(1.05, 0.38, 120, 16),
-  }[primitive]();
-  const mesh = new THREE.Mesh(
-    geometry,
-    new THREE.MeshStandardMaterial({ color: 0x174c64, metalness: 0.38, roughness: 0.36, flatShading: true }),
-  );
-  const wireframe = new THREE.Mesh(
-    mesh.geometry,
-    new THREE.MeshBasicMaterial({ color: 0x58ddf5, wireframe: true, transparent: true, opacity: 0.62 }),
-  );
-  mesh.add(wireframe);
-  scene.add(mesh);
+  const sceneObjects = project?.document
+    ? Object.values(project.document.objects)
+    : [localSceneObject(project)];
+  const sceneContent = new THREE.Group();
+  const renderedObjects: Array<{ object: SceneObject; mesh: InstanceType<typeof THREE.Mesh>; wireframe: InstanceType<typeof THREE.Mesh> }> = [];
+  for (const object of sceneObjects) {
+    const materialRecord = object.materialIds
+      .map((materialId) => project?.document?.materials[materialId])
+      .find((material) => material !== undefined);
+    const material = new THREE.MeshStandardMaterial({
+      color: materialRecord?.color ?? 0x174c64,
+      metalness: materialRecord?.metalness ?? 0.38,
+      roughness: materialRecord?.roughness ?? 0.36,
+      transparent: (materialRecord?.opacity ?? 1) < 1,
+      opacity: materialRecord?.opacity ?? 1,
+      flatShading: object.geometry.type !== "mesh",
+    });
+    const mesh = new THREE.Mesh(createGeometry(object.geometry), material);
+    mesh.name = object.name;
+    mesh.userData.objectId = object.id;
+    mesh.position.set(object.transform.position.x, object.transform.position.y, object.transform.position.z);
+    mesh.rotation.set(object.transform.rotation.x, object.transform.rotation.y, object.transform.rotation.z);
+    mesh.scale.set(object.transform.scale.x, object.transform.scale.y, object.transform.scale.z);
+    const wireframe = new THREE.Mesh(
+      mesh.geometry,
+      new THREE.MeshBasicMaterial({ color: 0x58ddf5, wireframe: true, transparent: true, opacity: 0.62 }),
+    );
+    wireframe.userData.objectId = object.id;
+    mesh.add(wireframe);
+    sceneContent.add(mesh);
+    renderedObjects.push({ object, mesh, wireframe });
+  }
+  scene.add(sceneContent);
 
-  const grid = new THREE.GridHelper(12, 24, 0x205065, 0x1a303e);
-  grid.position.y = -1.85;
+  const bounds = new THREE.Box3().setFromObject(sceneContent);
+  const center = bounds.isEmpty() ? new THREE.Vector3() : bounds.getCenter(new THREE.Vector3());
+  const radius = bounds.isEmpty() ? 2 : Math.max(bounds.getBoundingSphere(new THREE.Sphere()).radius, 1);
+  sceneContent.position.sub(center);
+  camera.near = Math.max(0.01, radius / 1_000);
+  camera.far = Math.max(100, radius * 12);
+  camera.updateProjectionMatrix();
+
+  const grid = new THREE.GridHelper(Math.max(12, radius * 4), 24, 0x205065, 0x1a303e);
+  grid.position.y = bounds.isEmpty() ? -1.85 : bounds.min.y - center.y - 0.1;
   scene.add(grid);
+  const axes = new THREE.AxesHelper(Math.max(1.5, radius));
+  scene.add(axes);
 
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
   controls.dampingFactor = 0.07;
-  controls.minDistance = 3.5;
-  controls.maxDistance = 16;
+  controls.minDistance = Math.max(1, radius * 0.8);
+  controls.maxDistance = Math.max(16, radius * 8);
   controls.maxPolarAngle = Math.PI * 0.48;
   controls.target.set(0, 0, 0);
+  const cameraDistance = Math.max(5, radius * 2.7);
+  camera.position.set(cameraDistance * 0.62, cameraDistance * 0.48, cameraDistance * 0.86);
+  const defaultCameraPosition = camera.position.clone();
   controls.update();
 
   scene.add(new THREE.AmbientLight(0x9ac4d6, 1.25));
@@ -409,22 +592,25 @@ async function mountScene(primitive: Primitive): Promise<void> {
   let isGridVisible = true;
   let isWireframeVisible = true;
   let isRotationEnabled = true;
-  const defaultCameraPosition = new THREE.Vector3(5.2, 4.2, 7.2);
+  let selectedMesh: InstanceType<typeof THREE.Mesh> | undefined;
   viewerActions = {
     resetView: () => {
       camera.position.copy(defaultCameraPosition);
       controls.target.set(0, 0, 0);
-      mesh.rotation.set(0, 0, 0);
+      sceneContent.rotation.set(0, 0, 0);
       controls.update();
     },
     toggleGrid: () => {
       isGridVisible = !isGridVisible;
       grid.visible = isGridVisible;
+      axes.visible = isGridVisible;
       return isGridVisible;
     },
     toggleWireframe: () => {
       isWireframeVisible = !isWireframeVisible;
-      wireframe.visible = isWireframeVisible;
+      renderedObjects.forEach(({ wireframe: objectWireframe }) => {
+        objectWireframe.visible = isWireframeVisible;
+      });
       return isWireframeVisible;
     },
     toggleRotation: () => {
@@ -432,6 +618,39 @@ async function mountScene(primitive: Primitive): Promise<void> {
       return isRotationEnabled;
     },
   };
+  const raycaster = new THREE.Raycaster();
+  const pointer = new THREE.Vector2();
+  let pointerStart: { x: number; y: number } | undefined;
+  const onPointerDown = (event: PointerEvent) => {
+    pointerStart = { x: event.clientX, y: event.clientY };
+  };
+  const onPointerUp = (event: PointerEvent) => {
+    if (!pointerStart || Math.hypot(event.clientX - pointerStart.x, event.clientY - pointerStart.y) > 5) {
+      pointerStart = undefined;
+      return;
+    }
+    pointerStart = undefined;
+    const rect = renderer.domElement.getBoundingClientRect();
+    pointer.set(
+      ((event.clientX - rect.left) / rect.width) * 2 - 1,
+      -((event.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    raycaster.setFromCamera(pointer, camera);
+    const hit = raycaster.intersectObjects(sceneContent.children, true).find((intersection) => intersection.object.userData.objectId);
+    const objectId = hit?.object.userData.objectId;
+    if (selectedMesh?.material instanceof THREE.MeshStandardMaterial) {
+      selectedMesh.material.emissive.setHex(0x000000);
+    }
+    selectedMesh = renderedObjects.find(({ object }) => object.id === objectId)?.mesh;
+    if (selectedMesh?.material instanceof THREE.MeshStandardMaterial) {
+      selectedMesh.material.emissive.setHex(0x12566a);
+    }
+    const selectedObject = renderedObjects.find(({ object }) => object.id === objectId)?.object;
+    const label = document.querySelector<HTMLElement>("#selected-object");
+    if (label) label.textContent = selectedObject ? `Selecionado: ${selectedObject.name}` : "Clique em um objeto para selecioná-lo";
+  };
+  renderer.domElement.addEventListener("pointerdown", onPointerDown);
+  renderer.domElement.addEventListener("pointerup", onPointerUp);
   document.querySelectorAll<HTMLButtonElement>(".viewer-tool[data-action^='view-']").forEach((button) => {
     button.disabled = false;
   });
@@ -439,8 +658,8 @@ async function mountScene(primitive: Primitive): Promise<void> {
     frame = window.requestAnimationFrame(animate);
     const time = clock.getElapsedTime();
     if (isRotationEnabled) {
-      mesh.rotation.y = time * 0.14;
-      mesh.rotation.x = Math.sin(time * 0.22) * 0.08;
+      sceneContent.rotation.y = time * 0.14;
+      sceneContent.rotation.x = Math.sin(time * 0.22) * 0.08;
     }
     controls.update();
     renderer.render(scene, camera);
@@ -450,10 +669,12 @@ async function mountScene(primitive: Primitive): Promise<void> {
   disposeScene = () => {
     window.cancelAnimationFrame(frame);
     resizeObserver.disconnect();
+    renderer.domElement.removeEventListener("pointerdown", onPointerDown);
+    renderer.domElement.removeEventListener("pointerup", onPointerUp);
     controls.dispose();
     viewerActions = undefined;
     scene.traverse((object) => {
-      if (object instanceof THREE.Mesh || object instanceof THREE.GridHelper) {
+      if (object instanceof THREE.Mesh || object instanceof THREE.GridHelper || object instanceof THREE.AxesHelper) {
         object.geometry.dispose();
         const materials = Array.isArray(object.material) ? object.material : [object.material];
         materials.forEach((material) => material.dispose());
@@ -471,7 +692,7 @@ function render(): void {
   appRoot.innerHTML = page === "home" ? homePage() : page === "dashboard" ? dashboardPage() : viewerPage();
   document.body.classList.toggle("modal-open", page === "dashboard" && isCreateModalOpen);
   if (page === "viewer") {
-    void mountScene(projects.find((project) => project.id === activeProjectId)?.primitive ?? "icosahedron").catch((error: unknown) => {
+    void mountScene(projects.find((project) => project.id === activeProjectId)).catch((error: unknown) => {
       console.error("Could not load the 3D viewer.", error);
       const host = document.querySelector<HTMLDivElement>("#three-canvas");
       if (host) {
@@ -515,6 +736,14 @@ appRoot.addEventListener("click", (event) => {
     isCreateModalOpen = true;
     render();
     document.querySelector<HTMLInputElement>('[name="projectName"]')?.focus();
+  } else if (actionButton?.dataset.action === "sign-out" && supabase) {
+    void supabase.auth.signOut().then(({ error }) => {
+      if (error) throw error;
+    }).catch((error: unknown) => {
+      console.error("Could not sign out of PolyMesh.", error);
+      authStatus = "Não foi possível encerrar a sessão. Tente novamente.";
+      render();
+    });
   } else if (actionButton?.dataset.action === "close-modal") {
     if (!target.closest(".project-modal") || target.closest("button[data-action='close-modal']")) {
       closeCreateModal();
@@ -571,9 +800,33 @@ appRoot.addEventListener("input", (event) => {
   }
 });
 
-appRoot.addEventListener("submit", (event) => {
+appRoot.addEventListener("submit", async (event) => {
   const target = event.target;
-  if (!(target instanceof HTMLFormElement) || target.id !== "create-project-form") return;
+  if (!(target instanceof HTMLFormElement)) return;
+
+  if (target.id === "sign-in-form") {
+    event.preventDefault();
+    if (!supabase) return;
+    const formData = new FormData(target);
+    const email = String(formData.get("email") ?? "").trim();
+    const submitButton = target.querySelector<HTMLButtonElement>("button[type='submit']");
+    if (submitButton) submitButton.disabled = true;
+    try {
+      const { error } = await supabase.auth.signInWithOtp({
+        email,
+        options: { emailRedirectTo: window.location.origin },
+      });
+      if (error) throw error;
+      authStatus = "Confira seu e-mail para entrar no PolyMesh.";
+    } catch (error) {
+      console.error("Could not request a PolyMesh sign-in link.", error);
+      authStatus = "Não foi possível enviar o link. Verifique o e-mail e as configurações de autenticação.";
+    }
+    render();
+    return;
+  }
+
+  if (target.id !== "create-project-form") return;
   event.preventDefault();
 
   const formData = new FormData(target);
@@ -581,6 +834,29 @@ appRoot.addEventListener("submit", (event) => {
   const description = String(formData.get("projectDescription") ?? "").trim();
   const primitive = formData.get("primitive");
   if (!name || !isPrimitive(primitive)) return;
+
+  if (authUser) {
+    const submitButton = target.querySelector<HTMLButtonElement>("button[type='submit']");
+    if (submitButton) submitButton.disabled = true;
+    try {
+      const document = await createCloudProject(name, description, primitive);
+      projects = [
+        projectFromDocument(document),
+        ...projects.filter((project) => project.source === "cloud"),
+        ...projects.filter((project) => project.source !== "cloud"),
+      ];
+      projectQuery = "";
+      closeCreateModal();
+    } catch (error) {
+      console.error("Could not create a cloud PolyMesh project.", error);
+      const errorMessage = document.querySelector<HTMLParagraphElement>("#project-form-error");
+      if (errorMessage) {
+        errorMessage.textContent = "Não foi possível salvar no Supabase. Confira sua sessão e tente novamente.";
+        errorMessage.hidden = false;
+      }
+    }
+    return;
+  }
 
   const nextProject: Project = {
     id: crypto.randomUUID(),
@@ -629,3 +905,4 @@ appRoot.addEventListener("keydown", (event) => {
 });
 
 render();
+initializeAuth();
